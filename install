@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+src="$(cd -- "$(dirname -- "$0")" && pwd)"
+dest="${HOME}/.local/bin/yoke"
+mkdir -p -- "$(dirname -- "$dest")"
+if [[ -L "$dest" && $(readlink -f -- "$dest") == "$src/yoke" ]]; then
+    printf 'Yoke is already linked at %s\n' "$dest"
+else
+    ln -sT -- "$src/yoke" "$dest"
+    printf 'Linked Yoke at %s\n' "$dest"
+fi

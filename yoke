@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -eu
+src="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+# Optional external dependencies are opt-in. Never source shell code from a mount.
+drive_config="${XDG_CONFIG_HOME:-$HOME/.config}/yoke/dependency-drive"
+drive=""
+if [[ -f "$drive_config" ]]; then
+  IFS= read -r drive < "$drive_config" || true
+fi
+deps="$drive/Artifacts/Yoke/dependencies"
+if [[ "$drive" == /* && "$drive" != *:* ]] && mountpoint -q -- "$drive" && [[ -d "$deps/websockets" ]] && [[ $(stat -c %d "$drive") == $(stat -c %d "$deps") ]]; then
+  export PYTHONPATH="$deps${PYTHONPATH:+:$PYTHONPATH}"
+  if [[ -d "$deps/speech/vosk" && $(stat -c %d "$drive") == $(stat -c %d "$deps/speech") ]]; then
+    export PYTHONPATH="$deps/speech:$PYTHONPATH"
+    export YOKE_SPEECH_MODEL="${YOKE_SPEECH_MODEL:-$drive/Artifacts/Yoke/models/vosk-model-small-en-us-0.15}"
+  fi
+fi
+if [[ ${1:-} == --test ]]; then
+  cd "$src"
+  unset YOKE_KEYRING GEMINI_API_KEY GOOGLE_API_KEY
+  exec python3 -B -m unittest -v
+fi
+if [[ $# == 0 ]]; then set -- --session; fi
+export YOKE_KEYRING=1
+exec python3 -B "$src/yoke.py" "$@"

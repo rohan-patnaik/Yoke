@@ -9,6 +9,7 @@ import sys
 import time
 
 import demo
+import integrations
 import pointer
 import yoke
 
@@ -22,6 +23,7 @@ APPS = {
     "terminal": "com.mitchellh.ghostty",
     "calculator": "omacalc",
     "vlc": "vlc",
+    "spotify": "spotify",
 }
 KEYS = {
     "tab": "Tab",
@@ -44,6 +46,11 @@ OPS = (
     "undo",
     "workspace",
     "launch",
+    "shortcut",
+    "navigate",
+    "youtube",
+    "project",
+    "player",
     "click",
     "fill",
     "scroll",
@@ -147,6 +154,8 @@ def run_control(windows, clients, **kwargs):
         raise ValueError("Accessibility service unavailable.")
     reply = json.loads(result.stdout)
     if isinstance(reply, dict) and "error" in reply:
+        if reply["error"] == "Control changed. Look again.":
+            raise StaleTarget(reply["error"])
         raise ValueError(reply["error"])
     if kwargs and not isinstance(reply, str):
         raise ValueError("Control no longer available.")
@@ -188,12 +197,18 @@ def inside(p, start, size):
     return all(a <= n < a + b for n, a, b in zip(p, start, size))
 
 
+class StaleTarget(ValueError):
+    """The requested input was definitely not dispatched."""
+
+
 class Desktop:
-    def __init__(self, selected, children=None):
+    def __init__(self, selected, children=None, *, project=None, images=True):
         if len(selected) > 4 or len(set(map(fingerprint, selected))) != len(selected):
             raise ValueError("Select up to four distinct windows.")
         self.allowed = {f"w{i}": fingerprint(w) for i, w in enumerate(selected, 1)}
         self.children = children
+        self.project = project if children is None else None
+        self.share_images = images
         self.history = []
         self.controls = {}
         self.windows = {}
@@ -245,6 +260,10 @@ class Desktop:
                 "focused": w["focusHistoryID"] == 0,
                 "controls": {},
             }
+            if self.children is None:
+                row["shortcuts"] = list(integrations.shortcuts(w))
+                if integrations.app(w) == "spotify":
+                    row["player"] = list(integrations.PLAYER)
             for item in controls.get(tag, []):
                 token = (
                     tag + "." + hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:7]
@@ -256,6 +275,7 @@ class Desktop:
             "windows": view,
             "displays": [screen(m) for m in self.screens.values()],
             "apps": self.apps,
+            "project": self.project.name if self.project else None,
             "workspace": self.children is None,
             "undo": bool(self.history),
         }
@@ -265,12 +285,27 @@ class Desktop:
             raise ValueError("Unsupported action.")
         if len(value) > 500 or any(ord(ch) < 32 and ch != "\n" for ch in value):
             raise ValueError("Invalid value.")
+        if op in ("point", "tap", "drag") and not self.share_images:
+            raise ValueError("Pointer input requires screenshot permission.")
         if op == "undo":
             if not self.history:
                 raise ValueError("No previous layout or move.")
             return "Undo the last move or layout"
-        if op == "launch" and target in self.apps:
+        if op == "launch" and target in self.apps and not value:
             return "Open " + target
+        if self.children is None:
+            if op in ("navigate", "youtube") and target in integrations.BROWSERS and target in self.apps:
+                url = integrations.public_url(value) if op == "navigate" else integrations.youtube(value)
+                return f"Open in {target} · {url}"
+            if op == "project" and target in ("code", "files") and target in self.apps:
+                path = integrations.project_path(self.project, value, target == "files")
+                return f"Open in {target} · {path}"
+            if target in self.windows:
+                win = self.windows[target]
+                if op == "shortcut" and value in integrations.shortcuts(win):
+                    return f"{appname(win)} · {value}"
+                if op == "player" and integrations.app(win) == "spotify" and value in integrations.PLAYER:
+                    return "Spotify · " + value
         if op == "workspace" and self.children is None and re.fullmatch("[1-9][0-9]?", value):
             return "Switch to workspace " + value
         if op in ("click", "scroll", "fill") and target in self.controls:
@@ -307,7 +342,7 @@ class Desktop:
     def checked(self, tag):
         current = self.current(tag)
         if geometry(current) != geometry(self.windows[tag]):
-            raise ValueError("Window moved or resized. Refresh and try again.")
+            raise StaleTarget("Window moved or resized. Refresh and try again.")
         return current
 
     def arrange(self, tag, rect):
@@ -360,7 +395,7 @@ class Desktop:
         )
         for point in points:
             if not targets.unchanged(self.images[tag], frame.png, w, point):
-                raise ValueError("The area changed since preview. Request a fresh look.")
+                raise StaleTarget("The area changed since preview. Request a fresh look.")
         start, end = points[0], points[-1]
         dispatch("focus({" + selector(w) + "})")
 
@@ -413,6 +448,13 @@ class Desktop:
 
     def perform(self, op, target="", value=""):
         self.describe(op, target, value)
+        if op in ("project", "navigate", "youtube"):
+            if op == "project":
+                arg = integrations.project_path(self.project, value, target == "files")
+            else:
+                arg = integrations.public_url(value) if op == "navigate" else integrations.youtube(value)
+            integrations.launch(APPS[target], arg)
+            return "Open requested. Verify the destination and select any new window."
         if op == "launch":
             subprocess.run(
                 ["gtk-launch", APPS[target]],
@@ -421,12 +463,7 @@ class Desktop:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            classes = {
-                "code": ("code", "com.microsoft.vscode"),
-                "chrome": ("google-chrome",),
-                "terminal": ("com.mitchellh.ghostty", "ghostty"),
-                "files": ("org.gnome.nautilus", "nautilus"),
-            }
+            classes = integrations.CLASSES
             for _ in range(16):
                 if any(
                     w["class"].lower() in classes.get(target, (APPS[target].lower(),))
@@ -464,9 +501,16 @@ class Desktop:
                 return "Click sent"
             return result
         w = self.checked(target)
-        if op in ("focus", "key"):
+        if op == "player":
+            return integrations.spotify(w, value)
+        if op in ("focus", "key", "shortcut"):
             dispatch("focus({" + selector(w) + "})")
             wait_for(lambda: self.current(target)["focusHistoryID"] == 0)
+            if op == "shortcut":
+                mods, key = integrations.shortcuts(w)[value]
+                dispatch("send_shortcut({" + selector(self.checked(target)) +
+                         f",mods='{mods}',key='{key}'}})")
+                return "Shortcut sent"
             if op == "key":
                 dispatch("send_shortcut({" + selector(w) + ",mods='',key='" + KEYS[value] + "'})")
                 return "Key sent"

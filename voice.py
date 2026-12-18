@@ -195,11 +195,43 @@ async def clip(stream, finish, *, on_frame=None, stream_audio=None):
     return bytes(pcm)
 
 
-async def record_clip(finish, *, on_frame=None, stream=None):
+class WakeStream:
+    """Keep idle audio local. Preserve the onset of the next spoken command."""
+
+    def __init__(self, source, finish):
+        self.source, self.finish = source, finish
+        self.pending = None
+
+    async def readexactly(self, size):
+        if self.pending is None:
+            from array import array
+            from collections import deque
+
+            preroll = deque(maxlen=12)
+            loud = 0
+            while not self.finish.done():
+                frame = await self.source.readexactly(size)
+                preroll.append(frame)
+                samples = array("h", frame)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                energy = sum(v * v for v in samples) / len(samples)
+                loud = loud + 1 if energy > 320**2 else 0
+                if loud >= 3:
+                    break
+            self.pending = preroll
+        if self.pending:
+            return self.pending.popleft()
+        return await self.source.readexactly(size)
+
+
+async def record_clip(finish, *, on_frame=None, stream=None, wait_for_speech=False):
     mic = await asyncio.create_subprocess_exec(*MIC, stdout=asyncio.subprocess.PIPE)
     try:
         try:
-            return await asyncio.wait_for(clip(mic.stdout, finish, on_frame=on_frame, stream_audio=stream), 9)
+            source = WakeStream(mic.stdout, finish) if wait_for_speech else mic.stdout
+            request = clip(source, finish, on_frame=on_frame, stream_audio=stream)
+            return await request if wait_for_speech else await asyncio.wait_for(request, 9)
         except TimeoutError:
             raise ValueError("Microphone timed out. Request stopped.") from None
     finally:

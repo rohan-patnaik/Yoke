@@ -7,6 +7,12 @@ STYLE = b"""
 window { background: transparent; color: #f6f6f4; font: 14px "Adwaita Sans", sans-serif; }
 #body, #session { background: #191a1c; border: 1px solid #47484c; border-radius: 20px;
     margin: 14px; padding: 10px 12px 12px; box-shadow: 0 5px 12px #0007; }
+#session { border-radius: 25px; padding: 10px 13px 13px; margin: 8px 12px 12px; }
+#session #caption { font-size: 17px; font-weight: 650; color: #fff9e8; padding: 3px 4px; }
+#session button { min-height: 34px; padding: 0 10px; border-radius: 17px; }
+#session button#quiet { min-height: 26px; min-width: 26px; padding: 0; }
+#session button#scope { padding: 0 6px; min-height: 25px; }
+#session entry { min-height: 36px; border-radius: 18px; }
 #title { font-size: 17px; font-weight: 820; letter-spacing: -0.45px; }
 #status, #notice, #note, #mode { font-size: 13px; color: #c3c5c9; }
 #mode { font-size: 12px; color: #aeb0b4; }

@@ -102,6 +102,17 @@ def scan(top, size):
     return result
 
 
+def replace_text(field, value):
+    if not field.set_text_contents(value):
+        raise ValueError("The field refused the edit.")
+    # Firefox acknowledges the accessibility request before publishing its new text.
+    for _ in range(10):
+        if A.Text.get_text(field, 0, -1) == value:
+            return "Text verified"
+        time.sleep(0.03)
+    raise ValueError("Text changed but could not be verified.")
+
+
 def invoke(top, size, item, value):
     el = top
     for i in item["path"]:
@@ -109,11 +120,7 @@ def invoke(top, size, item, value):
     if describe(el, item["path"], size) != item:
         raise ValueError("Control changed. Look again.")
     if item["kind"] == "field":
-        if not el.set_text_contents(value):
-            raise ValueError("The field refused the edit.")
-        if A.Text.get_text(el, 0, -1) != value:
-            raise ValueError("Text changed but could not be verified.")
-        return "Text verified"
+        return replace_text(el, value)
     if item["kind"] == "scroll":
         before = el.get_current_value()
         delta = size[1] * 0.55 * (1 if value == "down" else -1)

@@ -3,8 +3,17 @@ set -eu
 src="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
 # Optional external dependencies are opt-in. Never source shell code from a mount.
 drive_config="${XDG_CONFIG_HOME:-$HOME/.config}/yoke/dependency-drive"
+python=python3
+python_config="${XDG_CONFIG_HOME:-$HOME/.config}/yoke/python"
+if [[ -f "$python_config" ]]; then
+  IFS= read -r python < "$python_config"
+  if [[ "$python" != /* || ! -x "$python" ]]; then
+    echo "Yoke Python environment unavailable. Check the dependency drive." >&2
+    exit 1
+  fi
+fi
 drive=""
-if [[ -f "$drive_config" ]]; then
+if [[ "$python" == python3 && -f "$drive_config" ]]; then
   IFS= read -r drive < "$drive_config" || true
 fi
 deps="$drive/Artifacts/Yoke/dependencies"
@@ -18,8 +27,8 @@ fi
 if [[ ${1:-} == --test ]]; then
   cd "$src"
   unset YOKE_KEYRING GEMINI_API_KEY GOOGLE_API_KEY
-  exec python3 -B -m unittest -v
+  exec "$python" -B -m unittest -v
 fi
 if [[ $# == 0 ]]; then set -- --session; fi
 export YOKE_KEYRING=1
-exec python3 -B "$src/yoke.py" "$@"
+exec "$python" -B "$src/yoke.py" "$@"

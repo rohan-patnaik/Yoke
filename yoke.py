@@ -301,6 +301,10 @@ def sandbox():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--toggle", help=argparse.SUPPRESS)
+    parser.add_argument("--project", type=Path, help="allow reviewed project opens under this folder")
+    parser.add_argument("--shortcut", action="store_true", help="temporarily bind Super+Ctrl+Y")
+    parser.add_argument("--continuous", action="store_true", help="after Speak, listen until Stop")
     mode.add_argument("--doctor", action="store_true", help="offline environment checks")
     mode.add_argument("--session", action="store_true", help="Gemini Live multi-step desktop session")
     mode.add_argument("--media", action="store_true", help="control a new private Firefox window and open Files")
@@ -325,6 +329,20 @@ def main():
     parser.add_argument("--sandbox", action="store_true", help="use simulated windows and disable dispatch")
     parser.add_argument("--apply", action="store_true", help="offer to execute after a local confirmation")
     args = parser.parse_args()
+    if args.toggle is not None:
+        import shortcut
+        shortcut.send(args.toggle)
+        return
+    if args.project is not None:
+        if not args.session or not args.project.is_dir():
+            parser.error("Use --project with --session and an existing folder.")
+        args.project = args.project.resolve()
+    if args.continuous and args.conversation:
+        parser.error("Choose either continuous or five-turn listening.")
+    if (args.shortcut or args.continuous) and not (args.session or args.media or args.rehearse):
+        parser.error("Use --shortcut or --continuous with --session, --media or --rehearse.")
+    options = dict(conversation=args.conversation, continuous=args.continuous,
+                   shortcut=args.shortcut, project=args.project)
     if args.sandbox and args.apply:
         parser.error("--sandbox never controls the desktop")
     if args.image and not args.neon:
@@ -344,7 +362,7 @@ def main():
         import media
         import session
         player = media.MediaDesk(args.video_id,args.video_title) if args.video_id else media.MediaDesk()
-        session.run(apply=args.apply, player=player, auto=args.hands_free, conversation=args.conversation)
+        session.run(apply=args.apply, player=player, auto=args.hands_free, **options)
         return
     if args.doctor:
         import doctor
@@ -358,9 +376,9 @@ def main():
         if args.rehearse:
             from demo import charts
             with charts(("Notebook", "Atlas")) as children:
-                session.run(children, True, conversation=args.conversation)
+                session.run(children, True, **options)
         else:
-            session.run(apply=args.apply, conversation=args.conversation)
+            session.run(apply=args.apply, **options)
         return
     if args.demo:
         if args.sandbox:

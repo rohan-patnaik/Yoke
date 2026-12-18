@@ -1,11 +1,42 @@
 #!/usr/bin/env bash
-set -eu
-src="$(cd -- "$(dirname -- "$0")" && pwd)"
+# Link by default. --with-live provisions a private environment alongside the supplied path.
+set -euo pipefail
+src="$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
 dest="${HOME}/.local/bin/yoke"
-mkdir -p -- "$(dirname -- "$dest")"
-if [[ -L "$dest" && $(readlink -f -- "$dest") == "$src/yoke" ]]; then
-    printf 'Yoke is already linked at %s\n' "$dest"
-else
-    ln -sT -- "$src/yoke" "$dest"
-    printf 'Linked Yoke at %s\n' "$dest"
+if [[ -e "$dest" || -L "$dest" ]]; then
+    if [[ ! -L "$dest" || $(readlink -f -- "$dest") != "$src/yoke" ]]; then
+        echo "Refusing to overwrite $dest" >&2
+        exit 1
+    fi
 fi
+case "${1:-}" in
+  --with-live)
+    [[ $# == 2 && $2 == /* && $2 != *$'\n'* && ! -e $2 && ! -L $2 ]] || {
+        echo "Provide a new absolute directory for the Python environment." >&2
+        exit 1
+    }
+    # A missing removable drive must not silently redirect dependencies to the home disk.
+    parent="$(dirname -- "$2")"
+    [[ -d "$parent" ]] || { echo "Parent directory is missing." >&2; exit 1; }
+    mkdir -m 700 -- "$2"
+    mkdir -m 700 -- "$2/tmp" "$2/cache"
+    export TMPDIR="$2/tmp" XDG_CACHE_HOME="$2/cache" PIP_CACHE_DIR="$2/cache/pip"
+    export UV_CACHE_DIR="$2/cache/uv" UV_PYTHON_DOWNLOADS=never
+    if command -v uv >/dev/null; then
+        uv venv --python "$(command -v python3)" --system-site-packages "$2/venv"
+        uv pip install --python "$2/venv/bin/python" -r "$src/requirements-live.txt"
+    else
+        python3 -m venv --system-site-packages "$2/venv"
+        "$2/venv/bin/python" -m pip install -r "$src/requirements-live.txt"
+    fi
+    "$2/venv/bin/python" -B -c 'import websockets.asyncio.client, gi, cairo, numpy'
+    config="${XDG_CONFIG_HOME:-$HOME/.config}/yoke"
+    mkdir -p -- "$config"
+    printf '%s\n' "$2/venv/bin/python" > "$config/python"
+    ;;
+  "") ;;
+  *) echo "Usage: ./install [--with-live /absolute/new/directory]" >&2; exit 1;;
+esac
+mkdir -p -- "$(dirname -- "$dest")"
+[[ -L "$dest" ]] || ln -sT -- "$src/yoke" "$dest"
+printf 'Yoke is linked at %s\n' "$dest"

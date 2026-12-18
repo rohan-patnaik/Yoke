@@ -13,8 +13,8 @@ header svg{width:36px}
 small{font:14px monospace;color:#c4c6cc;letter-spacing:1px}
 section{border-block:1px solid #434448;margin:44px 0 24px;padding:32px 0 40px}
 h1{font-size:clamp(34px,6vw,62px);line-height:1.04;letter-spacing:-.055em;margin:16px 0 34px}
-a{display:inline-flex;align-items:center;gap:12px;background:#ffcc50;color:#191917;padding:14px 22px;border-radius:16px;text-decoration:none;font-weight:750}
-a:hover{background:#ffdc84}
+a,button{display:inline-flex;align-items:center;gap:12px;background:#ffcc50;color:#191917;padding:14px 22px;border-radius:16px;text-decoration:none;font-weight:750}
+button{font:inherit;cursor:pointer;border:0} form{margin-top:24px;display:flex;gap:10px} input{min-width:0;flex:1;border-radius:12px;padding:10px;font:inherit} button:hover,a:hover{background:#ffdc84}
 a:before{content:"";border-left:13px solid;border-block:8px solid transparent}
 p{color:#b7b9be;line-height:1.55}
 </style>
@@ -22,7 +22,10 @@ p{color:#b7b9be;line-height:1.55}
 <header><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M4 5C4 15 14 10 14 20V24M14 20Q14 15 19 13" fill="none" stroke="#ffcc50" stroke-width="5.6" stroke-linecap="round"/><circle cx="23" cy="5" r="3.65" fill="#ffcc50"/></svg>Yoke</header>
 <section><small>YOUTUBE &nbsp; / &nbsp; UP NEXT</small>
 <h1 id="name">Your video</h1>
-<a id="play">Play on YouTube</a></section>
+<a id="play">Play on YouTube</a>
+<form action="https://www.youtube.com/results" method="get">
+<input name="search_query" aria-label="Video keywords" placeholder="Search for a different video" maxlength="140" required>
+<button>Search YouTube</button></form></section>
 <p>Say “Play” in Yoke or use the button above.<br>Keep this window to one tab for voice control.</p>
 </main>
 <script>

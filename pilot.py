@@ -8,6 +8,8 @@ import json
 import math
 from urllib.parse import quote
 
+from contextlib import AsyncExitStack
+
 import desktop
 import media
 import session_stop
@@ -24,15 +26,17 @@ class Step:
 
     @classmethod
     def parse(cls, call, operations=desktop.OPS):
-        if call.get("name") != "act" or not call.get("id"):
+        if not isinstance(call, dict) or call.get("name") != "act" or not call.get("id"):
             raise ValueError("Unexpected tool request.")
         args = call.get("args", {})
         if not isinstance(args, dict) or set(args) - {"op", "target", "value"}:
             raise ValueError("Invalid action parameters.")
         step = cls(args.get("op"), args.get("target", ""), args.get("value", ""))
         if (
-            step.op not in operations
+            not isinstance(step.op, str)
+            or step.op not in operations
             or not isinstance(step.target, str)
+            or not isinstance(call["id"], str)
             or len(step.target) > 80
             or not isinstance(step.value, str)
             or len(step.value) > 500
@@ -50,6 +54,7 @@ Use exact IDs from the latest catalog, not app names. Do not repeat successful a
 Ask a short clarification via finish if ambiguous. For cancel, stop or negation call cancel.
 Never handle passwords, transactions, deleting data, sending messages or publishing.
 Finish by calling finish with a short truthful answer in value. No narration.
+After a turnFinished response end this turn immediately. Wait for another user request.
 
 Operation / target / value:
 focus / window ID / empty
@@ -58,6 +63,12 @@ layout / window ID / left, right, larger, smaller or tile
 pair / left window ID / right window ID on same display
 undo / empty / empty (last layout or move only)
 launch / app id from apps / empty (a new window requires user selection)
+shortcut / window ID / exact shortcut from this window's shortcuts
+navigate / installed browser app ID / HTTPS address explicitly requested by user
+youtube / installed browser app ID / search words (use click on matching video in a shared browser)
+project / code or files app ID / existing relative file for code or folder for files, . for project root in Files
+Use project only when the user selected a project. Never invent a local path.
+player / Spotify window ID / play, pause, next or previous from its player list
 workspace / empty / workspace number 1 to 99, only if requested and enabled
 click / button or checkbox control ID / empty
 If a screenshot shows small purple badges, use click with their exact ID from the visual
@@ -99,7 +110,7 @@ click Add task, then verify it exists. Values in a field are not listed in the c
     }
     if "media" in view:
         schema["properties"]["target"]["description"] = "App ID for launch only, otherwise empty."
-        schema["properties"]["value"]["description"] = "Empty except for finish."
+        schema["properties"]["value"]["description"] = "Search words for search, response for finish, otherwise empty."
     return {
         "setup": {
             "model": "models/gemini-4-live",
@@ -123,7 +134,7 @@ click Add task, then verify it exists. Values in a field are not listed in the c
 
 
 def picture(desk, view=None):
-    if not desk.windows:
+    if not desk.windows or not getattr(desk, "share_images", True):
         return None
     import cairo
     import gi
@@ -190,20 +201,23 @@ def picture(desk, view=None):
     return {"video": {"data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"}}
 
 
-async def with_input(text, finish, on_listen, on_level, request):
+async def with_input(text, finish, on_listen, on_level, request, *, continuous=False):
     """Capture immediately. Only the connected consumer may send queued audio."""
     if text:
         return await request(None)
     # voice.clip reads at most 400 20ms frames. Never spill speech to disk.
     audio = asyncio.Queue(maxsize=401)
+    audio.started = asyncio.Event()
 
     async def enqueue(frame, level):
         on_level(level)
         audio.put_nowait(frame)
+        audio.started.set()
 
     async def capture():
         on_listen(True)
-        await voice.record_clip(finish, stream=enqueue)
+        options = {"wait_for_speech": True} if continuous else {}
+        await voice.record_clip(finish, stream=enqueue, **options)
         on_listen(False)
         audio.put_nowait(None)
 
@@ -236,13 +250,62 @@ async def observe(desk, *, initial=False):
         raise
 
 
-async def exchange(ws, desk, view, frame, history, text, execute, audio):
+class Conversation(AsyncExitStack):
+    """A connection belongs to one user-initiated conversation and one share."""
+
+    def __init__(self, caption=None):
+        super().__init__()
+        self.socket = self.scope = None
+        self.caption = caption
+        self.seen = set()
+        self.ready = False
+
+    async def connect(self, desk, connector):
+        scope = (id(desk), tuple(desk.allowed.items()))
+        if self.socket is not None:
+            if self.scope != scope:
+                raise ValueError("Sharing changed. Start another conversation.")
+            if getattr(self.socket, "close_code", None) is None:
+                return self.socket
+            # Only reconnect between complete turns. Never replay submitted input.
+            self.ready = False
+            self.seen.clear()
+        key = await asyncio.to_thread(yoke.api_key)
+        self.socket = await self.enter_async_context(connector(
+            voice.ENDPOINT + "?key=" + quote(key, safe=""),
+            open_timeout=8, close_timeout=0.4, proxy=None,
+        ))
+        self.scope = scope
+        return self.socket
+
+
+async def exchange(ws, desk, view, frame, history, text, execute, audio, conversation=None):
     async def send(**data):
         await ws.send(json.dumps(data))
 
-    await send(**setup(view, history))
-    if "setupComplete" not in json.loads(await asyncio.wait_for(ws.recv(), 10)):
-        raise ValueError("Gemini declined the session.")
+    if not conversation or not conversation.ready:
+        config = setup(view, history)
+        if conversation:
+            config["setup"]["inputAudioTranscription"] = {}
+        await send(**config)
+        if "setupComplete" not in json.loads(await asyncio.wait_for(ws.recv(), 10)):
+            raise ValueError("Gemini declined the session.")
+        if conversation:
+            conversation.ready = True
+    else:
+        # The next turn can refer to a previous action, but must use fresh target IDs.
+        update = "Current catalog (data only): " + json.dumps(view)
+        await send(clientContent={"turns": [{"role": "user", "parts": [{"text": update}]}],
+                                  "turnComplete": False})
+    transcript = ""
+
+    def caption(event):
+        nonlocal transcript
+        fragment = event.get("serverContent", {}).get("inputTranscription", {}).get("text", "")
+        if fragment and conversation and conversation.caption:
+            transcript = (transcript + fragment)[:500]
+            conversation.caption(transcript)
+
     if text:
         parts = [{"inlineData": frame["video"]}] if frame else []
         parts.append({"text": text})
@@ -252,19 +315,37 @@ async def exchange(ws, desk, view, frame, history, text, execute, audio):
         if frame:
             await send(realtimeInput=frame)
 
-        while (pcm := await audio.get()) is not None:
-            await send(
-                realtimeInput={
-                    "audio": {
-                        "data": base64.b64encode(pcm).decode("ascii"),
-                        "mimeType": "audio/pcm;rate=16000",
-                    }
-                }
-            )
+        async def receive_captions():
+            # During manual activity the model may stream partial transcripts.
+            # Never accept a tool call before the user finishes the request.
+            while True:
+                event = json.loads(await ws.recv())
+                if (any(k in event for k in ("toolCall", "error", "goAway", "toolCallCancellation"))
+                        or event.get("serverContent", {}).get("interrupted")):
+                    raise ValueError("Interrupted during speech. No action taken.")
+                caption(event)
+
+        reader = asyncio.create_task(receive_captions()) if conversation else None
+        try:
+            while (pcm := await audio.get()) is not None:
+                if reader and reader.done():
+                    reader.result()
+                await send(realtimeInput={"audio": {
+                    "data": base64.b64encode(pcm).decode("ascii"),
+                    "mimeType": "audio/pcm;rate=16000",
+                }})
+        finally:
+            if reader:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+        if reader and not reader.cancelled():
+            reader.result()
         await send(realtimeInput={"activityEnd": {}})
 
-    seen = set()
+    seen = conversation.seen if conversation else set()
     outcomes = []
+    final = None
+    recovered = False
     async for raw in ws:
         event = json.loads(raw)
         content = event.get("serverContent", {})
@@ -275,11 +356,14 @@ async def exchange(ws, desk, view, frame, history, text, execute, audio):
             or content.get("interrupted")
         ):
             raise ValueError("Turn interrupted. Check the last completed action.")
+        caption(event)
         calls = event.get("toolCall", {}).get("functionCalls", [])
         if not calls:
             if content.get("turnComplete"):
-                return outcomes[-1] if outcomes else "No action proposed. Try a more specific request."
+                return final or (outcomes[-1] if outcomes else "No action proposed. Try a more specific request.")
             continue
+        if final is not None:
+            raise ValueError("Unexpected action after completion. Stopped.")
         if len(calls) != 1:
             raise ValueError("Multiple simultaneous actions declined. Try one step at a time.")
         call = calls[0]
@@ -290,18 +374,32 @@ async def exchange(ws, desk, view, frame, history, text, execute, audio):
         if step.op == "cancel":
             return "Canceled"
         if step.op == "finish":
-            return (
-                "Gemini · " + step.value
-                if step.value
-                else (outcomes[-1] if outcomes else "No action taken.")
-            )
-        if len(outcomes) >= 8:
-            raise ValueError("Eight steps reached. Review before continuing.")
-        result = await execute(step)
-        if not result:
-            return "Stopped"
-        if "media" in view:
-            return result
+            final = ("Gemini · " + step.value if step.value
+                     else (outcomes[-1] if outcomes else "No action taken."))
+        else:
+            if len(outcomes) >= 8:
+                raise ValueError("Eight steps reached. Review before continuing.")
+            try:
+                result = await execute(step)
+            except desktop.StaleTarget:
+                # No input was dispatched. Permit one fresh observation and re-plan.
+                if recovered:
+                    raise ValueError("Target changed again. Review the window.") from None
+                recovered = True
+                result = "Target changed before execution. No action taken. Re-plan using this catalog."
+            if not result:
+                return "Stopped"
+            if "media" in view:
+                final = result
+        if final is not None:
+            if not conversation:
+                return final
+            # Close the blocking tool call before accepting another utterance.
+            await send(toolResponse={"functionResponses": [{
+                "id": call["id"], "name": "act",
+                "response": {"result": final, "turnFinished": True}
+            }]})
+            continue
         outcomes.append(result)
         await asyncio.sleep(0.32)
         view, frame = await observe(desk)
@@ -318,7 +416,8 @@ async def exchange(ws, desk, view, frame, history, text, execute, audio):
     raise ValueError("Gemini disconnected.")
 
 
-async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mic=None):
+async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mic=None,
+              *, conversation=None, continuous=False, redirect=None):
     try:
         from websockets.asyncio.client import connect
         from websockets.exceptions import WebSocketException
@@ -331,7 +430,7 @@ async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mi
         nonlocal watcher
         on_listen(active)
         if not active and stop_mic:
-            watcher = asyncio.create_task(session_stop.monitor(stop_mic, owner.cancel))
+            watcher = asyncio.create_task(session_stop.monitor(stop_mic, owner.cancel, redirect))
 
             def failed(task):
                 if not task.cancelled() and task.exception() and not owner.cancelling():
@@ -340,19 +439,22 @@ async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mi
             watcher.add_done_callback(failed)
 
     async def request(audio):
-        key = await asyncio.to_thread(yoke.api_key)
+        if continuous:
+            # Wait for local voice activity before sending anything or taking pictures.
+            await audio.started.wait()
         view, frame = await observe(desk, initial=True)
-        async with connect(
-            voice.ENDPOINT + "?key=" + quote(key, safe=""),
-            open_timeout=8,
-            close_timeout=0.4,
-            proxy=None,
-        ) as ws:
-            return await exchange(ws, desk, view, frame, history, text, execute, audio)
+        ws = await channel.connect(desk, connect)
+        return await exchange(ws, desk, view, frame, history, text, execute, audio, conversation)
 
     try:
-        async with asyncio.timeout(90):
-            return await with_input(text, finish, listening, on_level, request)
+        async with AsyncExitStack() as stack:
+            channel = conversation or await stack.enter_async_context(Conversation())
+            async with asyncio.timeout(None if continuous else 90) as timeout:
+                def status(active):
+                    if continuous and not active:
+                        timeout.reschedule(asyncio.get_running_loop().time() + 90)
+                    listening(active)
+                return await with_input(text, finish, status, on_level, request, continuous=continuous)
     except (WebSocketException, OSError):
         raise ValueError("Check your microphone, Gemini connection and quota.") from None
     finally:

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Yoke is an open-source voice assistant for Linux on Hyprland. Speak or type a request, choose your windows and review each action.">
+<title>Yoke — Voice control for Linux</title>
+<link rel="icon" href="yoke.svg">
+<style>
+:root{--ink:#181a26;--paper:#f5f6fc;--sun:#ffcc50;--blue:#405bee;--muted:#52576e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.5 "Adwaita Sans",Inter,system-ui,sans-serif}
+a{color:inherit;text-underline-offset:.2em}
+button{cursor:pointer;font:inherit;color:inherit}
+:focus-visible{outline:3px solid #d44121;outline-offset:5px}
+main,nav,footer{width:min(1220px,90%);margin:auto}
+nav,footer,.brand,.links,.cta,.bar,.commands{display:flex;align-items:center;gap:16px}
+nav,footer{justify-content:space-between;padding:30px 0}
+nav a{text-decoration:none}
+nav a:hover{text-decoration:underline}
+.brand{font-size:28px;font-weight:850;letter-spacing:-1.3px;gap:10px}
+.links{gap:30px;font-size:16px;font-weight:650}
+.hero{display:grid;grid-template-columns: .86fr 1.14fr;gap:5%;align-items:center;padding:6vh 0 10vh}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(56px,6.3vw,94px);line-height:.99;letter-spacing:-.045em;font-weight:780;text-wrap:balance}
+p{color:var(--muted);max-width:53ch}
+.intro p{font-size:clamp(18px,1.6vw,22px);line-height:1.46;margin:26px 0 32px;max-width:33ch}
+.cta{flex-wrap:wrap;gap:20px;font-weight:680}
+.solid{background:var(--ink);color:white;text-decoration:none;padding:14px 22px;border-radius:16px}
+.solid:hover{color:var(--sun)}
+.solid span{color:var(--sun);padding-left:12px}
+.stage{position:relative;isolation:isolate;aspect-ratio:1.28;overflow:hidden;background:var(--blue);border-radius:32px;container-type:inline-size}
+.stage:before,.stage:after{content:"";position:absolute;z-index:-1;border-radius:50%;width:140%;height:75%;background:#6a83ff;left:-30%;top:41%;transform:rotate(-26deg)}
+.stage:after{background:#2641c1;top:64%;left:-11%}
+.bar{position:absolute;left:50%;top:6%;z-index:5;transform:translateX(-50%);padding:1.3cqw 3.5cqw 1.3cqw 2cqw;width:max-content;max-width:96%;font-size:clamp(12px,2.6cqw,18px);font-weight:600;gap:1.5cqw;border-radius:50px;background:#17181a;color:white;box-shadow:0 5px 12px #14207155}
+.bar img{width:6cqw}
+.wave{display:flex;gap:3px;align-items:center;height:22px;margin-left:6px}
+.wave i{background:var(--sun);width:3px;height:6px;border-radius:4px}
+.wave i:nth-child(2),.wave i:nth-child(4){height:14px}
+.wave i:nth-child(3){height:20px}
+.window{position:absolute;overflow:hidden;border:2px solid #151732;box-shadow:0 2cqw 5cqw #14207155;border-radius:2.6cqw;background:white;top:26%;width:42%;height:60%;transition:all .5s cubic-bezier(.2,.8,.25,1);font-size:3cqw}
+.window header{display:flex;align-items:center;gap:1.1cqw;background:#eceef7;border-bottom:1px solid #dbdeee;font-size:2.6cqw;font-weight:660;padding:2cqw 2.5cqw}
+.window header:before{content:"";width:1.5cqw;height:1.5cqw;border-radius:50%;background:#646881}
+.chart{left:5%}
+.notes{right:5%}
+.inside{padding:3cqw}
+.inside small{color:var(--muted);font-size:2.5cqw}
+.chart strong{display:block;font-size:6cqw;letter-spacing:-.05em}
+.chart svg{width:100%;margin-top:1.3cqw}
+.notes b{display:block;margin-bottom:2cqw;font-size:3.6cqw;letter-spacing:-.03em}
+.notes p{display:flex;gap:1.7cqw;margin:1.8cqw 0;line-height:1.32;color:var(--ink)}
+.notes p:before{content:"";flex:none;width:2.8cqw;height:2.8cqw;border-radius:1cqw;border:1px solid #8c92ae;margin-top:.4cqw}
+.notes .visit{opacity:0;transition:opacity .28s}
+[data-step="1"] .visit,[data-step="2"] .visit{opacity:1}
+[data-step="2"] .visit:before{content:"✓";background:var(--sun);font-weight:800;border-color:var(--sun);display:grid;place-content:center}
+[data-step="2"] .visit{text-decoration:line-through}
+[data-step="1"] .notes{width:50%;height:65%;top:23%;right:9%;z-index:2;transform:rotate(-2deg)}
+.commands{justify-content:center;flex-wrap:wrap;gap:6px;margin:16px auto 8px}
+.commands button{background:transparent;border:0;border-radius:32px;padding:8px 15px;font-size:15px;font-weight:650}
+.commands button:hover{background:#e5e8f6}
+.commands button[aria-pressed=true]{background:var(--sun)}
+figcaption{text-align:center;font-size:14px;color:var(--muted)}
+section{padding:58px 0;border-top:1px solid #cdd1e2;display:grid;grid-template-columns:1fr 1.5fr;gap:8%}
+h2{font-size:clamp(36px,4vw,60px);line-height:1.05;letter-spacing:-.04em}
+h3{font-size:22px;letter-spacing:-.03em;margin-bottom:6px}
+p+h3{margin-top:24px}
+pre{background:var(--ink);color:white;font:15px/1.85 ui-monospace,monospace;overflow:auto;max-width:100%;border-radius:16px;padding:18px 22px}
+section>div{min-width:0}
+footer{font-size:15px;border-top:1px solid #cdd1e2}
+@media(max-width:850px){
+.hero,section{grid-template-columns:1fr;gap:36px}
+.hero{padding:4vh 0 7vh}
+h1{max-width:14ch}
+figure{width:min(100%,620px);justify-self:center}
+.links{gap:15px}
+nav{padding:22px 0}
+}
+@media(max-width:460px){.commands button{font-size:13px;padding:7px 10px}.links a:first-child{display:none}.stage{border-radius:20px}.cta{gap:15px;font-size:15px}.solid{padding:13px 16px}footer{font-size:13px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<nav aria-label="Main">
+<a class="brand" href="./"><img src="yoke.svg" width="39" height="39" alt="">Yoke</a>
+<div class="links"><a href="#control">Privacy</a><a href="https://github.com/rohan-patnaik/Yoke/blob/main/docs/guide.md">Guide</a><a href="https://github.com/rohan-patnaik/Yoke">GitHub ↗</a></div>
+</nav>
+<main>
+<div class="hero">
+<div class="intro">
+<h1>Talk to your Linux desktop.</h1>
+<p>Yoke turns your voice into actions across apps. Choose the windows to share with Gemini Live on Hyprland.</p>
+<div class="cta"><a class="solid" href="#start">Try Yoke <span>↓</span></a><a href="https://github.com/rohan-patnaik/Yoke">View source</a></div>
+</div>
+<figure aria-label="Interactive illustration of a Yoke session">
+<div class="stage" id="scene" data-step="0">
+<div class="bar"><img src="yoke.svg" alt=""><span aria-live="polite" id="command">Put the windows side by side</span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div>
+<div class="window chart" aria-hidden="true"><header>Atlas</header><div class="inside"><small>Weekly visits</small><strong>18,420</strong>
+<svg viewBox="0 0 220 86"><path d="M2 66 L37 41 L74 52 L104 38 L132 42 L167 14 L194 25 L218 5 V86 H2Z" fill="#e1e7ff"/><path d="M2 66 L37 41 L74 52 L104 38 L132 42 L167 14 L194 25 L218 5" fill="none" stroke="#405bee" stroke-linejoin="round" stroke-width="5"/></svg></div></div>
+<div class="window notes" aria-hidden="true"><header>Notebook</header><div class="inside"><b>Today</b><p>Plan the launch</p><p>Check the audio</p><p class="visit">Review 18,420 visits</p></div></div>
+</div>
+<div class="commands" role="group" aria-label="Try an example">
+<button aria-pressed="true">Arrange apps</button><button aria-pressed="false">Add a task</button><button aria-pressed="false">Check it off</button>
+</div>
+<figcaption id="hint">Interactive example · No microphone or account needed</figcaption>
+</figure>
+</div>
+<section id="start">
+<h2>Start with a sandbox.</h2>
+<div><p>Try two simulated monitors locally with Python 3.11 or newer. These commands need no microphone, network access after cloning, or Google key.</p>
+<pre><code>git clone https://github.com/rohan-patnaik/Yoke.git
+cd Yoke
+./yoke --sandbox --inspect
+./yoke --sandbox --local a1</code></pre>
+<p>Ready to speak? Follow the <a href="https://github.com/rohan-patnaik/Yoke/blob/main/docs/guide.md">Linux setup guide</a>, then run <code>./yoke --rehearse</code> to try Atlas and Notebook.</p></div>
+</section>
+<section id="control">
+<h2>You choose what to share.</h2>
+<div><h3>Start with the mic off</h3><p>Speak once or opt into continuous listening. Say “change” with local interruption enabled, wait for the mic, then give a correction.</p>
+<h3>Choose up to four windows</h3><p>Gemini receives your instructions and selected control labels. You can turn off screenshots. Keep private content out of the selected windows.</p>
+<h3>Review the next action</h3><p>Preview a request before enabling Apply. Stop prevents further steps. An action already in progress can finish. Cloud usage may incur charges.</p></div>
+</section>
+</main>
+<footer><span>Yoke · Open source under MIT</span><a href="https://github.com/rohan-patnaik/Yoke/issues">Report an issue ↗</a></footer>
+<script>
+const commands = ["Put the windows side by side", "Add a task to review weekly visits", "Check off that task"];
+const hints = ["Atlas and Notebook sit side by side.", "Yoke reads 18,420 in Atlas and adds it to Notebook.", "Yoke marks the new task complete."];
+const buttons = document.querySelectorAll(".commands button");
+buttons.forEach((button,index) => button.addEventListener("click", () => {
+  document.querySelector("#scene").dataset.step = index;
+  document.querySelector("#command").textContent = commands[index];
+  document.querySelector("#hint").textContent = hints[index];
+  buttons.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+}));
+</script>
+</body>
+</html>

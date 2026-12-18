@@ -10,6 +10,8 @@ import cairo
 import demo
 import desktop
 import pilot
+import preferences
+from shortcut import Binding
 import yoke
 
 
@@ -64,7 +66,14 @@ def marker(monitor, x, y):
 
 
 class Session:
-    def __init__(self, children, apply, player=None, auto=False):
+    def __init__(self, children, apply, player=None, auto=False, project=None):
+        prefs = preferences.read()
+        self.project = project
+        self.welcomed = prefs.get("welcomed", False)
+        self.at_top = prefs.get("top", True)
+        self.requests = []
+        self.restart_voice = False
+        self.live_text = ""
         self.player = player
         self.auto = auto
         self.children = children
@@ -81,8 +90,9 @@ class Session:
         Layer.set_namespace(self.window, "yoke-session")
         Layer.set_layer(self.window, Layer.Layer.OVERLAY)
         Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.ON_DEMAND)
-        Layer.set_anchor(self.window, Layer.Edge.BOTTOM, True)
-        Layer.set_margin(self.window, Layer.Edge.BOTTOM, 16)
+        edge = Layer.Edge.TOP if self.at_top else Layer.Edge.BOTTOM
+        Layer.set_anchor(self.window, edge, True)
+        Layer.set_margin(self.window, edge, 8)
         self.window.connect("close-request", self.close)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self.key)
@@ -91,10 +101,9 @@ class Session:
         if player:
             self.mode = "Media · Auto" if auto else "Media · " + self.mode
         self.editing = False
-        self.at_top = False
         self.phase = "loading"
         box = Gtk.Box(name="session", orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_size_request(474, -1)
+        box.set_size_request(380, -1)
         self.window.set_child(box)
         header = Gtk.Box(spacing=5)
         box.append(header)
@@ -128,27 +137,42 @@ class Session:
         self.log = icon("document-open-recent", "Recent actions", self.toggle_drawer, True)
         self.settings = icon("preferences-system", "Voice settings", self.toggle_drawer, True)
         self.anchor = icon("go-up", "Move Yoke to the top", self.switch_edge)
+        if self.at_top:
+            self.anchor.set_icon_name("go-down-symbolic")
+            self.anchor.set_tooltip_text("Move Yoke to the bottom")
         icon("window-close", "Close Yoke", self.close)
-        self.message = label("", "message", 48)
+        self.caption = label("", "caption", 40)
+        self.caption.set_visible(False)
+        box.append(self.caption)
+        self.message = label("", "message", 42)
         box.append(self.message)
         self.options = Gtk.Box(name="options", orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.scroll = Gtk.ScrolledWindow(max_content_height=194, propagate_natural_height=True)
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_child(self.options)
         box.append(self.scroll)
-        self.trace = label("", "trace", 54)
+        self.images = Gtk.CheckButton(label="Include screenshots of selected windows")
+        self.images.set_active(True)
+        box.append(self.images)
+        self.trace = label("", "trace", 40)
         self.details = Gtk.Box(name="drawer", orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self.repeat = Gtk.CheckButton(label="Listen after each answer, up to five turns")
-        self.repeat.connect("toggled", lambda *_: self.update())
-        self.interrupt = Gtk.CheckButton(label="Listen locally for “stop” while acting")
-        self.interrupt.set_tooltip_text("Use Vosk to listen for stop or cancel after a voice request.")
-        self.details.append(self.repeat)
-        self.details.append(self.interrupt)
+        self.continuous = Gtk.CheckButton(label="Keep listening until I stop")
+        self.repeat.connect("toggled", self.listen_mode)
+        self.continuous.connect("toggled", self.listen_mode)
+        self.interrupt = Gtk.CheckButton(label="Listen locally for “stop” or “change” while acting")
+        self.interrupt.set_tooltip_text("Requires the optional Vosk model. Say change, then wait for Mic on.")
+        self.captions = Gtk.CheckButton(label="Show live captions")
+        self.captions.set_active(prefs.get("captions", True))
+        self.captions.connect("toggled", self.save_preferences)
+        for setting in (self.repeat, self.continuous, self.interrupt, self.captions):
+            self.details.append(setting)
+        self.details.append(button("Clear conversation", self.forget))
         self.details.append(
             label(
                 "Media mode sends commands and recent steps to Gemini Live. No screenshots."
                 if player
-                else "Your requests and selected windows go to Gemini Live. Closing Yoke clears the session."
+                else "Gemini Live receives your requests, selected controls and any enabled screenshots."
             )
         )
         box.append(self.details)
@@ -158,11 +182,11 @@ class Session:
         self.timeline.set_child(self.events)
         box.append(self.timeline)
         box.append(self.trace)
-        self.note = label()
+        self.note = label(width=40)
         box.append(self.note)
 
         self.entry = Gtk.Entry(
-            hexpand=True, max_length=500, width_chars=15, placeholder_text="Ask Yoke to do something…"
+            hexpand=True, max_length=500, width_chars=10, placeholder_text="Ask Yoke to do something…"
         )
         self.entry.update_property([Gtk.AccessibleProperty.LABEL], ["Desktop command"])
         self.entry.connect(
@@ -172,7 +196,7 @@ class Session:
         row = Gtk.Box(spacing=7)
         box.append(row)
         self.spinner = Gtk.Spinner(width_request=19, valign=Gtk.Align.CENTER)
-        self.active = label("", "activity", 27)
+        self.active = label("", "activity", 18)
         self.active.set_hexpand(True)
         self.wave = Gtk.DrawingArea(
             content_width=76, content_height=30, hexpand=True, valign=Gtk.Align.CENTER
@@ -208,11 +232,47 @@ class Session:
             row.append(b)
         self.set_phase("loading", "Looking for windows…")
 
+    def save_preferences(self, *_):
+        try:
+            preferences.save(top=self.at_top, captions=self.captions.get_active(), welcomed=self.welcomed)
+        except OSError:
+            self.message.set_text("Preferences could not be saved.")
+            self.message.set_visible(True)
+
+    def listen_mode(self, sender):
+        if sender.get_active():
+            other = self.repeat if sender is self.continuous else self.continuous
+            other.set_active(False)
+        self.update()
+
+    def forget(self, *_):
+        if self.busy:
+            return
+        self.requests.clear()
+        self.history.clear()
+        self.live_text = ""
+        self.caption.set_text("")
+        self.trace.set_text("")
+        self.settings.set_active(False)
+        self.set_phase("ready", "Conversation cleared")
+
+    def toggle_voice(self):
+        if self.busy:
+            self.stop_task()
+        elif self.phase == "ready" and not self.entry.get_text().strip():
+            self.start()
+
+    def transcript(self, words):
+        self.live_text = words.strip()
+        self.caption.set_text(self.live_text)
+        self.caption.set_visible(bool(self.live_text) and self.captions.get_active())
+
     def switch_edge(self, *_):
         self.at_top = not self.at_top
+        self.save_preferences()
         for edge, active in [(Layer.Edge.BOTTOM, not self.at_top), (Layer.Edge.TOP, self.at_top)]:
             Layer.set_anchor(self.window, edge, active)
-            Layer.set_margin(self.window, edge, 16 if active else 0)
+            Layer.set_margin(self.window, edge, 8 if active else 0)
         self.anchor.set_icon_name("go-down-symbolic" if self.at_top else "go-up-symbolic")
         title = "Move Yoke to the bottom" if self.at_top else "Move Yoke to the top"
         self.anchor.set_tooltip_text(title)
@@ -237,6 +297,10 @@ class Session:
         self.phase = phase
         ready = phase == "ready"
         selecting = phase == "select"
+        welcome = phase == "welcome"
+        self.images.set_visible(selecting)
+        self.caption.set_visible(bool(self.live_text) and self.captions.get_active()
+                                 and phase in ("mic", "work", "approve"))
         listening = phase == "mic"
         running = phase in ("work", "loading", "stopping")
         approving = phase == "approve"
@@ -252,7 +316,7 @@ class Session:
         self.wave.queue_draw()
         status = (
             "Local only"
-            if selecting
+            if selecting or welcome
             else "Mic on"
             if listening
             else ("Say stop · Local mic" if self.stop_listening else "Mic off")
@@ -262,10 +326,10 @@ class Session:
         self.status.set_css_classes(["hot"] if listening or self.stop_listening else [])
         self.message.set_text(message)
         self.message.set_name("review" if approving else "message")
-        self.message.set_visible(bool(message) and (ready or selecting or approving or phase == "error"))
+        self.message.set_visible(bool(message) and (ready or selecting or approving or welcome or phase == "error"))
         self.active.set_wrap(not listening)
-        self.active.set_visible(running or listening)
-        self.active.set_text("Listening" if listening else message if running else "")
+        self.active.set_visible(running)
+        self.active.set_text("" if listening else message if running else "")
         self.spinner.set_visible(running)
         self.spinner.set_spinning(running)
         self.scroll.set_visible(selecting and bool(self.choices))
@@ -280,9 +344,9 @@ class Session:
             else "Type a command…"
         )
         self.pick.set_visible(ready and not self.children and not self.player)
-        self.note.set_visible(selecting)
+        self.note.set_visible(selecting or welcome)
         self.trace.set_visible(ready and self.trace.get_text().startswith("Preview"))
-        self.go.set_visible(ready or selecting)
+        self.go.set_visible(ready or selecting or welcome)
         self.done.set_visible(listening)
         self.steer.set_visible(phase in ("mic", "work", "approve"))
         self.stop.set_visible(phase in ("mic", "work", "approve"))
@@ -292,16 +356,19 @@ class Session:
         if ready:
             count = len(self.desk.allowed)
             self.pick.set_label(f"{count} window" + ("" if count == 1 else "s"))
-            self.status.set_text(f"{self.mode}  ·  Gemini Live")
+            self.status.set_text(self.mode + "  ·  Mic off")
             self.status.set_tooltip_text(
                 "Mic off. Media commands use no screenshots."
                 if self.player
-                else "Mic off. Your request and chosen windows go to Google."
+                else "Mic off. Your request and chosen controls go to Google."
             )
         self.update()
 
     def update(self):
-        if self.phase == "select":
+        if self.phase == "welcome":
+            title, symbol = "Get started", "go-next"
+            self.go.set_sensitive(True)
+        elif self.phase == "select":
             n = sum(check.get_active() for _, check in self.choices)
             title = "Choose up to 4" if n > 4 else f"Continue ({n})" if n else "Launcher only"
             symbol = "go-next"
@@ -309,6 +376,8 @@ class Session:
         elif self.phase == "ready":
             typed = bool(self.entry.get_text().strip())
             voice_title = "Speak · 5 turns" if self.repeat.get_active() else "Speak"
+            if self.continuous.get_active():
+                voice_title = "Speak · Continuous"
             title, symbol = ("Send", "go-up") if typed else (voice_title, "audio-input-microphone")
             self.go.set_sensitive(True)
         else:
@@ -321,9 +390,14 @@ class Session:
         if self.busy:
             return
         self.set_phase("loading", "Looking for windows…")
+        if not self.welcomed:
+            self.note.set_text("Speak turns on your microphone. Gemini Live receives your commands. "
+                               "Stop cancels the next action. Review which windows you share.")
+            self.set_phase("welcome", "Welcome to Yoke")
+            return
         if self.player:
             self.desk = self.player
-            self.set_phase("ready", "Up next · " + self.player.name)
+            self.set_phase("ready", "Search YouTube or play " + self.player.name)
             return
         self.task = asyncio.create_task(self.discover())
 
@@ -348,7 +422,7 @@ class Session:
                     label=f"{desktop.appname(w)}   ·   {monitor['name']}   ·   {w['title'][:60]}",
                     xalign=0,
                     ellipsize=Pango.EllipsizeMode.END,
-                    max_width_chars=49,
+                    max_width_chars=39,
                 )
                 check.set_child(line)
                 check.connect("toggled", lambda *_: self.update())
@@ -356,7 +430,8 @@ class Session:
                 self.choices.append((w, check))
             self.set_phase("select", "Choose up to four windows" if windows else "No eligible windows")
             self.note.set_text(
-                "Gemini Live receives selected windows when you send a request. Covered content may be visible."
+                "Gemini receives selected control labels and states. Screenshots can include covered content."
+                + (f" Project access · {self.project}" if self.project else "")
             )
         except Exception as e:
             self.set_phase("error", str(e) if type(e) is ValueError else "Window discovery failed.")
@@ -402,9 +477,15 @@ class Session:
             self.finish.set_result(True)
 
     def start(self):
+        if self.phase == "welcome":
+            self.welcomed = True
+            self.save_preferences()
+            self.choose()
+            return
         if self.phase == "select":
             windows = [w for w, check in self.choices if check.get_active()]
-            self.desk = desktop.Desktop(windows)
+            self.desk = desktop.Desktop(windows, project=self.project, images=self.images.get_active())
+            self.requests.clear()
             self.history.clear()
             self.trace.set_text("")
             self.set_phase("ready", "" if windows else "Open an app or switch workspaces")
@@ -413,6 +494,7 @@ class Session:
             return
         text = self.entry.get_text().strip()
         self.entry.set_text("")
+        self.transcript("")
         self.busy = True
         self.editing = False
         self.trace.set_text("")
@@ -490,6 +572,9 @@ class Session:
             await asyncio.sleep(0.1)
         if self.player:
             self.player.stopped.clear()
+        # The confirmation shows the full destination. Keep local absolute paths out of context.
+        if op == "project":
+            desc = f"Open in {tag} · {value}"
         operation = asyncio.create_task(asyncio.to_thread(self.desk.perform, op, tag, value))
         try:
             result = await asyncio.shield(operation)
@@ -513,7 +598,12 @@ class Session:
     def local_mic(self):
         self.stop_listening = True
         self.status.set_css_classes(["hot"])
-        self.status.set_text(self.mode + "   ·   Local mic · Say stop")
+        self.status.set_text("Local mic · Say stop or change")
+
+    def voice_redirect(self):
+        if self.busy and self.phase in ("work", "approve"):
+            self.restart_voice = True
+            self.stop_task()
 
     async def turns(self, text, undo=False):
         result = "Stopped"
@@ -527,30 +617,29 @@ class Session:
 
                 await asyncio.to_thread(fast.load_model)
                 stop_mic = self.local_mic
-            for turn in range(5 if not text and self.repeat.get_active() else 1):
-                self.finish = asyncio.get_running_loop().create_future()
-                if turn:
-                    self.set_phase("work", "Connecting to Gemini Live…")
-                result = await pilot.run(
-                    self.desk,
-                    self.history,
-                    text,
-                    self.execute_auto if self.auto and self.player else self.execute,
-                    self.listening,
-                    self.meter,
-                    self.finish,
-                    stop_mic,
-                )
-                self.stop_listening = False
-                if (
-                    result in ("Canceled", "Stopped")
-                    or turn == 4
-                    or not self.repeat.get_active()
-                    or text
-                ):
-                    break
-                self.set_phase("work", result + " · Listening next…")
-                await asyncio.sleep(0.7)
+            continuous = not text and self.continuous.get_active()
+            remaining = 5 if not text and self.repeat.get_active() else 1
+            async with pilot.Conversation(self.transcript) as channel:
+                while continuous or remaining:
+                    self.finish = asyncio.get_running_loop().create_future()
+                    self.transcript("")
+                    context = self.requests[-3:] + self.history[-3:]
+                    result = await pilot.run(
+                        self.desk, context, text,
+                        self.execute_auto if self.auto and self.player else self.execute,
+                        self.listening, self.meter, self.finish, stop_mic,
+                        conversation=channel, continuous=continuous, redirect=self.voice_redirect,
+                    )
+                    self.stop_listening = False
+                    if result in ("Canceled", "Stopped"):
+                        break
+                    if text or self.live_text:
+                        self.requests.append("Previous request: " + (text or self.live_text))
+                        del self.requests[:-3]
+                    remaining -= 1
+                    if continuous or remaining:
+                        self.set_phase("work", result)
+                        await asyncio.sleep(0.18)
         except asyncio.CancelledError:
             result = "Stopped. No further steps will run."
         except Exception as exc:
@@ -562,39 +651,48 @@ class Session:
         finally:
             self.busy = False
             self.stop_listening = False
-            if self.editing:
+            if self.restart_voice and not self.closed.is_set():
+                self.restart_voice = False
+                self.set_phase("ready", "Listening for your correction…")
+                self.start()
+            elif self.editing:
                 self.set_phase("ready", "Stopped. Enter a new instruction.")
                 self.entry.grab_focus()
             else:
                 self.set_phase("ready", result or "Ready")
 
 
-async def main(children, apply, player=None, auto=False, conversation=False):
+async def main(children, apply, player=None, auto=False, conversation=False,
+               continuous=False, shortcut=False, project=None):
     Gtk.init()
     if not Layer.is_supported():
         raise ValueError("Yoke needs Wayland layer shell.")
     provider = Gtk.CssProvider()
     provider.load_from_data(STYLE)
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, 810)
-    ui = Session(children, apply, player, auto)
+    ui = Session(children, apply, player, auto, project)
     ui.repeat.set_active(conversation)
+    ui.continuous.set_active(continuous)
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    binding = Binding(loop, ui.toggle_voice) if shortcut else None
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         loop.add_signal_handler(sig, ui.close)
     ui.window.present()
     ui.choose()
     try:
         await ui.closed.wait()
     finally:
-        for sig in (signal.SIGTERM, signal.SIGHUP):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             loop.remove_signal_handler(sig)
         if ui.task and not ui.task.done():
             if not ui.task.cancelling():
                 ui.task.cancel()
             await asyncio.gather(ui.task, return_exceptions=True)
         ui.window.destroy()
+        if binding:
+            binding.close()
 
 
-def run(children=None, apply=False, player=None, auto=False, conversation=False):
+def run(children=None, apply=False, player=None, auto=False, conversation=False, **options):
     with asyncio.Runner(loop_factory=GLibEventLoop) as runner:
-        runner.run(main(children, apply, player, auto, conversation))
+        runner.run(main(children, apply, player, auto, conversation, **options))

@@ -325,7 +325,7 @@ class Desktop:
         w = self.windows[target]
         name = appname(w)
         if op == "pair" and value in self.windows and value != target:
-            return f"Place {name} beside {appname(self.windows[value])}"
+            return f"Left · {name}    Right · {appname(self.windows[value])}"
         if op == "layout" and value in ("left", "right", "larger", "smaller", "tile"):
             return f"Arrange {name} · {value}"
         if op == "focus":

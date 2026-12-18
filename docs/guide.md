@@ -44,7 +44,7 @@ The first request opens a new private Firefox window with a local Yoke page. The
 
 - Type a command and press Enter, or select **Speak**. The amber waveform follows the microphone level. **Finish** ends a voice clip early.
 - Select **Change** or press **Ctrl+L** while Yoke has keyboard focus to interrupt and start another instruction. A pending approval is dismissed. A desktop operation already submitted must settle before the next command. Review completed steps before retrying.
-- The clock opens **Recent actions** for the last 12 completed steps. The settings button opens the voice options. Escape closes the open drawer first. The bar starts at the top. Use the arrow to move it if it covers a target. Position, caption visibility and first-run status persist in the Yoke preferences file. Microphone and sharing permissions are never saved there.
+- The clock opens **Recent actions** for the last 12 completed steps. The settings button opens the voice options. Escape closes the open drawer first. The bar starts at the top. Use the arrow to move it if it covers a target. Position, caption visibility, pause length and first-run status persist in the Yoke preferences file. Microphone and sharing permissions are never saved there.
 - Use the window count button to change which windows Gemini can see. The history clears when you confirm the new selection or close the session.
 
 ### Use personal windows
@@ -65,7 +65,7 @@ Select **Launcher only** with no windows checked to request an app launch or swi
 
 ### Voice and screen sharing
 
-Start with the microphone off. **Speak** enables one request, five turns with `--conversation`, or repeated listening with `--continuous`. Stop or close Yoke to end a continuous session. The microphone can hear nearby people. In continuous mode an energy threshold gates the start of each clip locally, retaining roughly 240 ms of onset audio. Ambient noise can trigger it. Each utterance ends on a pause, **Finish**, or eight seconds. Between voice turns Yoke reuses the Gemini connection and refreshes the catalog. A disconnection during a request stops the task.
+Start with the microphone off. **Speak** enables one request, five turns with `--conversation`, or repeated listening with `--continuous`. Stop or close Yoke to end a continuous session. The microphone can hear nearby people. In continuous mode an energy threshold gates the start of each clip locally, retaining roughly 240 ms of onset audio. Ambient noise can trigger it. Each utterance ends after half a second of silence, **Finish**, or eight seconds. If you pause between clauses, turn on **Wait one second for me to continue** in voice settings. This gives you an extra half second to finish a thought. **Finish** still ends the clip immediately. Between voice turns Yoke reuses the Gemini connection and refreshes the catalog. A disconnection during a request stops the task.
 
 Enable **Listen locally for “stop” or “change”** with Vosk installed to interrupt work after speaking. Say “change”, pause until the mic indicator appears and then give the replacement request. These words can be missed. The Stop button, Escape and the optional global shortcut are independent of recognition. A submitted operation can complete while stopping. Each task allows eight steps and 90 seconds including approval, excluding the local wait for speech.
 

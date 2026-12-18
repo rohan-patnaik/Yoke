@@ -165,7 +165,11 @@ class Session:
         self.captions = Gtk.CheckButton(label="Show live captions")
         self.captions.set_active(prefs.get("captions", True))
         self.captions.connect("toggled", self.save_preferences)
-        for setting in (self.repeat, self.continuous, self.interrupt, self.captions):
+        self.long_pauses = Gtk.CheckButton(label="Wait one second for me to continue")
+        self.long_pauses.set_tooltip_text("Allow a longer pause during a command. Finish still works immediately.")
+        self.long_pauses.set_active(prefs.get("long_pauses", False))
+        self.long_pauses.connect("toggled", self.save_preferences)
+        for setting in (self.repeat, self.continuous, self.interrupt, self.long_pauses, self.captions):
             self.details.append(setting)
         self.details.append(button("Clear conversation", self.forget))
         self.details.append(
@@ -234,7 +238,8 @@ class Session:
 
     def save_preferences(self, *_):
         try:
-            preferences.save(top=self.at_top, captions=self.captions.get_active(), welcomed=self.welcomed)
+            preferences.save(top=self.at_top, captions=self.captions.get_active(),
+                             welcomed=self.welcomed, long_pauses=self.long_pauses.get_active())
         except OSError:
             self.message.set_text("Preferences could not be saved.")
             self.message.set_visible(True)
@@ -629,6 +634,7 @@ class Session:
                         self.execute_auto if self.auto and self.player else self.execute,
                         self.listening, self.meter, self.finish, stop_mic,
                         conversation=channel, continuous=continuous, redirect=self.voice_redirect,
+                        long_pauses=self.long_pauses.get_active(),
                     )
                     self.stop_listening = False
                     if result in ("Canceled", "Stopped"):

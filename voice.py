@@ -162,11 +162,12 @@ async def stream_live(menu, key, *, finish=None, on_change=None, on_ready=None):
         raise ValueError("Live connection failed. Check connectivity, API key and quota.") from None
 
 
-async def clip(stream, finish, *, on_frame=None, stream_audio=None):
+async def clip(stream, finish, *, on_frame=None, stream_audio=None, long_pauses=False):
     """Bound one visual request to eight seconds, stopping after a speech pause."""
     from array import array
     pcm = bytearray()
     voiced = quiet = 0
+    pause_frames = 50 if long_pauses else 25
     # 20 ms of mono, signed little-endian PCM per frame.
     for _ in range(400):
         if finish.done():
@@ -188,7 +189,7 @@ async def clip(stream, finish, *, on_frame=None, stream_audio=None):
         else:
             quiet += 1
         complete = on_frame and await asyncio.to_thread(on_frame, frame, quiet * 20)
-        if voiced >= 15 and (quiet >= 25 or complete):
+        if voiced >= 15 and (quiet >= pause_frames or complete):
             break
     if voiced < 8:
         raise ValueError("No speech detected.")
@@ -225,12 +226,14 @@ class WakeStream:
         return await self.source.readexactly(size)
 
 
-async def record_clip(finish, *, on_frame=None, stream=None, wait_for_speech=False):
+async def record_clip(finish, *, on_frame=None, stream=None, wait_for_speech=False,
+                      long_pauses=False):
     mic = await asyncio.create_subprocess_exec(*MIC, stdout=asyncio.subprocess.PIPE)
     try:
         try:
             source = WakeStream(mic.stdout, finish) if wait_for_speech else mic.stdout
-            request = clip(source, finish, on_frame=on_frame, stream_audio=stream)
+            request = clip(source, finish, on_frame=on_frame, stream_audio=stream,
+                           long_pauses=long_pauses)
             return await request if wait_for_speech else await asyncio.wait_for(request, 9)
         except TimeoutError:
             raise ValueError("Microphone timed out. Request stopped.") from None

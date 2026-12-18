@@ -201,7 +201,8 @@ def picture(desk, view=None):
     return {"video": {"data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"}}
 
 
-async def with_input(text, finish, on_listen, on_level, request, *, continuous=False):
+async def with_input(text, finish, on_listen, on_level, request, *,
+                     continuous=False, long_pauses=False):
     """Capture immediately. Only the connected consumer may send queued audio."""
     if text:
         return await request(None)
@@ -217,6 +218,8 @@ async def with_input(text, finish, on_listen, on_level, request, *, continuous=F
     async def capture():
         on_listen(True)
         options = {"wait_for_speech": True} if continuous else {}
+        if long_pauses:
+            options["long_pauses"] = True
         await voice.record_clip(finish, stream=enqueue, **options)
         on_listen(False)
         audio.put_nowait(None)
@@ -417,7 +420,7 @@ async def exchange(ws, desk, view, frame, history, text, execute, audio, convers
 
 
 async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mic=None,
-              *, conversation=None, continuous=False, redirect=None):
+              *, conversation=None, continuous=False, redirect=None, long_pauses=False):
     try:
         from websockets.asyncio.client import connect
         from websockets.exceptions import WebSocketException
@@ -454,7 +457,8 @@ async def run(desk, history, text, execute, on_listen, on_level, finish, stop_mi
                     if continuous and not active:
                         timeout.reschedule(asyncio.get_running_loop().time() + 90)
                     listening(active)
-                return await with_input(text, finish, status, on_level, request, continuous=continuous)
+                return await with_input(text, finish, status, on_level, request,
+                                        continuous=continuous, long_pauses=long_pauses)
     except (WebSocketException, OSError):
         raise ValueError("Check your microphone, Gemini connection and quota.") from None
     finally:

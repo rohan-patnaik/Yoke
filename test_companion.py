@@ -71,6 +71,34 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             await pilot.exchange(ws, Mock(), {}, None, [], "move", execute, None)
         execute.assert_awaited_once()
 
+    async def test_optional_pause_keeps_spoken_correction_in_same_turn(self):
+        speech, quiet = b'\x30\x08' * 320, bytes(640)
+        # A roughly 830 ms pause split a two-sentence command during a live run.
+        audio = speech * 40 + quiet * 41 + speech * 50 + quiet * 50
+        for enabled in (False, True):
+            stream = asyncio.StreamReader()
+            stream.feed_data(audio)
+            stream.feed_eof()
+            got = await voice.clip(stream, asyncio.Future(), long_pauses=enabled)
+            self.assertEqual(got, audio if enabled else speech * 40 + quiet * 25)
+
+    async def test_long_pause_preserves_finish_and_eight_second_limit(self):
+        speech = b'\x30\x08' * 320
+        for frames in (20, 400):
+            finish = asyncio.Future()
+            stream = asyncio.StreamReader()
+            stream.feed_data(speech * 410)
+            counter = 0
+
+            async def count(frame, level):
+                nonlocal counter
+                counter += 1
+                if counter == frames and frames < 400:
+                    finish.set_result(True)
+
+            got = await voice.clip(stream, finish, long_pauses=True, stream_audio=count)
+            self.assertEqual(got, speech * frames)
+
     async def test_idle_audio_is_not_forwarded(self):
         quiet, speech = bytes(640), b'\x30\x08' * 320
         source = asyncio.StreamReader()
@@ -158,6 +186,10 @@ class Policies(unittest.TestCase):
             location.return_value.read_text.return_value = json.dumps(
                 dict(continuous=True, captions=False, images=True, history=["a"], top=1, welcomed=True))
             self.assertEqual(preferences.read(), dict(captions=False, welcomed=True))
+
+    def test_pair_approval_identifies_each_side(self):
+        self.assertEqual(self.d.describe("pair", "w1", "w2"), "Left · Firefox    Right · Code")
+        self.assertEqual(self.d.describe("pair", "w2", "w1"), "Left · Code    Right · Firefox")
 
     def test_pointer_refused_without_screenshot_grant(self):
         self.d.share_images = False
